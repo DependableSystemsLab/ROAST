@@ -41,7 +41,7 @@ def _style():
     )
 
 
-def _finish(fig, path: Path, synthetic: bool):
+def _finish(fig, path: Path, synthetic: bool, note: str | None = None):
     if synthetic:
         fig.text(
             0.995,
@@ -52,18 +52,32 @@ def _finish(fig, path: Path, synthetic: bool):
             fontsize=6,
             color="#8B0000",
         )
+    elif note:
+        fig.text(0.995, 0.005, note, ha="right", va="bottom", fontsize=6, color="#444444")
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, format="pdf", bbox_inches="tight")
     plt.close(fig)
 
 
-def plot_risk_validity(records: pd.DataFrame, path: Path, *, synthetic=False):
+def plot_risk_validity(
+    records: pd.DataFrame,
+    path: Path,
+    *,
+    synthetic=False,
+    note=None,
+    primary_only=False,
+    include_pooled=True,
+    show_title=True,
+):
     _style()
     primary_favorable = bool(records.loc[records.dataset == "Pooled", "ci_low"].iloc[0] > 0)
-    panels = 1 if primary_favorable else 2
-    fig, axes = plt.subplots(1, panels, figsize=(6.8 if panels == 2 else 4.2, 2.65), squeeze=False)
+    panels = 1 if primary_only or primary_favorable else 2
+    fig, axes = plt.subplots(1, panels, figsize=(6.8 if panels == 2 else 4.2, 2.45), squeeze=False)
     primary = axes[0, 0]
-    order = [name for name in ["OhioT1DM", "MIMIC", "PhysioNetCinC", "Pooled"] if name in set(records.dataset)]
+    requested_order = ["OhioT1DM", "MIMIC", "PhysioNetCinC"]
+    if include_pooled:
+        requested_order.append("Pooled")
+    order = [name for name in requested_order if name in set(records.dataset)]
     y = np.arange(len(order))[::-1]
     for position, dataset in zip(y, order):
         row = records.loc[records.dataset == dataset].iloc[0]
@@ -81,7 +95,8 @@ def plot_risk_validity(records: pd.DataFrame, path: Path, *, synthetic=False):
     primary.set_yticklabels([DATASET_LABELS[name] for name in order])
     primary.set_xlim(-1, 1)
     primary.set_xlabel(r"Partial Spearman $\rho(I_p, V_p\mid D_p)$")
-    primary.set_title("Incremental association with held-out vulnerability", loc="left")
+    if show_title:
+        primary.set_title("Incremental association with held-out vulnerability", loc="left")
 
     if panels == 2:
         secondary = axes[0, 1]
@@ -96,7 +111,7 @@ def plot_risk_validity(records: pd.DataFrame, path: Path, *, synthetic=False):
         secondary.set_xlabel(r"Cross-validated $\Delta R^2$")
         secondary.set_title("Prespecified secondary", loc="left")
     fig.tight_layout()
-    _finish(fig, path, synthetic)
+    _finish(fig, path, synthetic, note)
 
 
 def _hierarchical_interval(values, *, iterations: int, seed: int):
@@ -123,6 +138,7 @@ def plot_discrimination(
     seed=20260819,
     synthetic=False,
     summaries=None,
+    note=None,
 ):
     _style()
     if summaries is None:
@@ -194,7 +210,7 @@ def plot_discrimination(
             "Prespecified secondary",
         )
     fig.tight_layout()
-    _finish(fig, path, synthetic)
+    _finish(fig, path, synthetic, note)
 
 
 def plot_break_even(records: pd.DataFrame, path: Path, *, synthetic=False):

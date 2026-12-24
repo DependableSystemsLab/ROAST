@@ -12,7 +12,7 @@ dataset_tasks:
   PhysioNetCinC: classification
 uret:
   OhioT1DM: {config: OhioT1DM/URET/brute.yml, feature_stride: 7}
-  MIMIC: {config: MIMIC/URET/brute.yml, feature_stride: 432}
+  MIMIC: {config: MIMIC/URET/brute_revision.yml, feature_stride: 432}
   PhysioNetCinC: {config: PhysioNetCinC/URET/brute.yml, feature_stride: 40}
 attacks: [URET, FGSM, PGD, CW]
 detectors: [KNN, OneClassSVM, MADGAN, DeepSVDD, LSTMAE]

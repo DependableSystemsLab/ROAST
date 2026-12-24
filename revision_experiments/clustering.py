@@ -27,7 +27,10 @@ def _distance(left, right):
     left = np.asarray(left, dtype=np.double).reshape(-1)
     right = np.asarray(right, dtype=np.double).reshape(-1)
     if dtw is not None:
-        return float(dtw.distance_fast(left, right, use_pruning=True))
+        # Keep medoid assignment consistent with the exact, unpruned distance
+        # matrix.  Pruning may otherwise report infinity for valid profiles of
+        # different lengths.
+        return float(dtw.distance_fast(left, right, use_pruning=False))
     return _dtw_distance(left, right)
 
 
@@ -87,4 +90,3 @@ def cluster_profiles(records, *, exact_limit: int, reference_size: int, seed: in
         reference_patients=frozenset(reference_patients),
         medoids=(less_medoid, more_medoid),
     )
-

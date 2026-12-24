@@ -23,6 +23,7 @@ from parameters import *
 #import model as model
 import mimic_model as model
 import random
+import time
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from sklearn.preprocessing import StandardScaler, OneHotEncoder, MinMaxScaler
 from imblearn.over_sampling import RandomOverSampler
@@ -62,7 +63,7 @@ import sys
 import yaml
 
 from URET.uret.utils.config import process_config_file
-cf = str(Path(__file__).resolve().parent.parent/"URET"/"brute.yml")
+cf = str(Path(__file__).resolve().parent.parent/"URET"/"brute_revision.yml")
 
 
 def feature_extractor(x):
@@ -71,9 +72,13 @@ def feature_extractor(x):
 # N's end
 
 class DL_models():
-    def __init__(self,data_icu,diag_flag,proc_flag,out_flag,chart_flag,med_flag,lab_flag,model_type,k_fold,oversampling,model_name,train, output_dir, attack_type_override=None):
+    def __init__(self,data_icu,diag_flag,proc_flag,out_flag,chart_flag,med_flag,lab_flag,model_type,k_fold,oversampling,model_name,train, output_dir, attack_type_override=None, selected_patient_ids=None):
         self.save_path="saved_models/"+model_name+".tar"
+        self.output_dir=output_dir
         self.attack_type_override=attack_type_override
+        self.selected_patient_ids = (
+            set(map(str, selected_patient_ids)) if selected_patient_ids is not None else None
+        )
         self.data_icu=data_icu
         self.diag_flag,self.proc_flag,self.out_flag,self.chart_flag,self.med_flag,self.lab_flag=diag_flag,proc_flag,out_flag,chart_flag,med_flag,lab_flag
         self.modalities=self.diag_flag+self.proc_flag+self.out_flag+self.chart_flag+self.med_flag+self.lab_flag
@@ -102,35 +107,57 @@ class DL_models():
             self.dl_train()
             
         else:
-            self.net=torch.load(self.save_path)
+            self.net=torch.load(self.save_path, map_location=self.device)
+            self.net.to(self.device)
+            # Whole-model checkpoints retain plain ``device`` attributes that
+            # ``Module.to`` cannot update. Normalize those attributes as well
+            # so every embedding, model output, attack target, and timing run
+            # uses the selected accelerator consistently.
+            for module in self.net.modules():
+                if hasattr(module, "device"):
+                    module.device = self.device
             print("[ MODEL LOADED ]")
             print(self.net)
 
             # N's start
             k_hids = joblib.load('./k_hids/k_hids.pkl')
-            benign_data = []
-            adversarial_data = []
-            benign_output = []
-            target_output = []
-            adversarial_output = []
+            benign_parts = []
+            adversarial_parts = []
+            benign_output_parts = []
+            target_parts = []
+            adversarial_output_parts = []
+            patient_id_parts = []
+            timing_totals = {}
+            timing_counts = {}
             for i in range(self.k_fold):
                 print("==================={0:2d} FOLD=====================".format(i))
                 test_hids = list(k_hids[i])
+                if self.selected_patient_ids is not None:
+                    test_hids = [
+                        patient for patient in test_hids
+                        if str(patient) in self.selected_patient_ids
+                    ]
                 # self.model_test(test_hids, adversary=True)
-                benign_data_temp, adversarial_data_temp, benign_output_temp, adversarial_output_temp, target_output_temp = self.model_test(test_hids, adversary=True)
+                (benign_data_temp, adversarial_data_temp, benign_output_temp,
+                 adversarial_output_temp, target_output_temp, patient_ids_temp,
+                 timing_ids_temp, timing_seconds_temp) = self.model_test(test_hids, adversary=True)
+                benign_parts.append(benign_data_temp)
+                adversarial_parts.append(adversarial_data_temp)
+                benign_output_parts.append(benign_output_temp)
+                adversarial_output_parts.append(adversarial_output_temp)
+                target_parts.append(target_output_temp)
+                patient_id_parts.append(patient_ids_temp)
+                for patient_id, seconds in zip(timing_ids_temp, timing_seconds_temp):
+                    key = str(patient_id)
+                    timing_totals[key] = timing_totals.get(key, 0.0) + float(seconds)
+                    timing_counts[key] = timing_counts.get(key, 0) + 1
 
-                if i == 0:
-                    benign_data = benign_data_temp
-                    adversarial_data = adversarial_data_temp
-                    benign_output = benign_output_temp
-                    adversarial_output = adversarial_output_temp
-                    target_output = target_output_temp
-                else:
-                    benign_data = np.append(benign_data, benign_data_temp)
-                    adversarial_data = np.append(adversarial_data, adversarial_data_temp)
-                    benign_output = np.append(benign_output, benign_output_temp)
-                    adversarial_output = np.append(adversarial_output, adversarial_output_temp)
-                    target_output = np.append(target_output, target_output_temp)
+            benign_data = np.concatenate(benign_parts, axis=0)
+            adversarial_data = np.concatenate(adversarial_parts, axis=0)
+            benign_output = np.concatenate(benign_output_parts, axis=0).reshape(-1)
+            adversarial_output = np.concatenate(adversarial_output_parts, axis=0).reshape(-1)
+            target_output = np.concatenate(target_parts, axis=0).reshape(-1)
+            patient_ids = np.concatenate(patient_id_parts, axis=0).astype(str)
 
             os.makedirs(output_dir, exist_ok=True)
             joblib.dump(benign_data, output_dir+'/benign_data.pkl')
@@ -138,6 +165,19 @@ class DL_models():
             joblib.dump(benign_output, output_dir+'/benign_output.pkl')
             joblib.dump(adversarial_output, output_dir+'/adversarial_output.pkl')
             joblib.dump(target_output, output_dir+'/target_output.pkl')
+            joblib.dump(patient_ids, output_dir+'/patient_ids.pkl')
+            if (self.attack_type_override or "URET") == "URET":
+                timing_ids = np.asarray(sorted(timing_totals), dtype=str)
+                timing_seconds = np.asarray(
+                    [timing_totals[key] / timing_counts[key] for key in timing_ids],
+                    dtype=np.float64,
+                )
+            else:
+                timing_ids = np.asarray([], dtype=str)
+                timing_seconds = np.asarray([], dtype=np.float64)
+            joblib.dump(timing_ids, output_dir+'/timing_patient_ids.pkl')
+            joblib.dump(timing_seconds, output_dir+'/attack_seconds.pkl')
+            Path(output_dir, 'REVISION_RAW_COMPLETE').touch()
             # N's end
 
         
@@ -313,14 +353,34 @@ class DL_models():
         benign_output = []
         target_output = []
         adversarial_output = []
+        patient_ids = []
+        timing_patient_ids = []
+        timing_seconds = []
         # N's end
-        for nbatch in range(int(len(test_hids)/(args.batch_size))):
+        for nbatch, batch_start in enumerate(range(0, len(test_hids), args.batch_size)):
             print('nbatch = '+str(nbatch), file=terminal_output)
             #print(test_hids[nbatch*args.batch_size:(nbatch+1)*args.batch_size])
-            meds,chart,out,proc,lab,stat,demo,y=self.getXY(test_hids[nbatch*args.batch_size:(nbatch+1)*args.batch_size],labels)
+            batch_hids = list(test_hids[batch_start:batch_start + args.batch_size])
+            real_count = len(batch_hids)
+            if real_count < args.batch_size:
+                batch_hids.extend([batch_hids[-1]] * (args.batch_size - real_count))
+            meds,chart,out,proc,lab,stat,demo,y=self.getXY(batch_hids,labels)
 
             # N's start
             allPatients_benign = meds, chart, out, proc, lab, stat, demo
+            batch_patient_ids = np.asarray(
+                batch_hids[:real_count]
+            ).astype(str)
+            patient_ids.append(batch_patient_ids)
+
+            # Record the benign victim output before any attack mutates or
+            # replaces the chart tensor.
+            with torch.no_grad():
+                benign_batch_output, _ = self.net(
+                    meds.to(self.device), chart.to(self.device), out.to(self.device),
+                    proc.to(self.device), lab.to(self.device), stat.to(self.device),
+                    demo.to(self.device)
+                )
 
             config_path = str(Path(__file__).resolve().parent.parent.parent / "pipeline_config.yml")
             if os.path.exists(config_path):
@@ -332,7 +392,11 @@ class DL_models():
             attack_type = self.attack_type_override or attack_cfg.get("mimic_attack_type", "URET")
 
             # CALL ATTACK HERE
+            attack_started = None
             if adversary:
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                attack_started = time.perf_counter()
                 if attack_type == "FGSM":
                     # --- FGSM Attack ---
                     eps = 0.2
@@ -340,19 +404,26 @@ class DL_models():
                     # Enable gradient tracking for the chart component
                     chart_tensor = chart.clone().detach().float().to(self.device).requires_grad_(True)
                     
-                    # Set model to train mode to allow gradients across the LSTM
-                    self.net.train()
-                    output, logits = self.net(meds.to(self.device), chart_tensor, out.to(self.device), 
-                                            proc.to(self.device), lab.to(self.device), 
-                                            stat.to(self.device), demo.to(self.device))
-                    
-                    # Compute Binary Cross Entropy loss (MIMIC uses BCE)
-                    # We target label 0 (healthy) to push predictions away from the positive class
-                    target = torch.zeros_like(output).to(self.device)
-                    loss = F.binary_cross_entropy(output, target)
+                    # Gradients are available in eval mode. Keeping eval mode
+                    # prevents attack-dependent BatchNorm/dropout state drift.
+                    self.net.eval()
+                    # cuDNN's fused RNN backward requires train mode, which
+                    # would mutate BatchNorm state. The native CUDA LSTM path
+                    # supports backward in eval mode and preserves the victim.
+                    with torch.backends.cudnn.flags(enabled=False):
+                        output, logits = self.net(
+                            meds.to(self.device), chart_tensor, out.to(self.device),
+                            proc.to(self.device), lab.to(self.device),
+                            stat.to(self.device), demo.to(self.device)
+                        )
 
-                    self.net.zero_grad()
-                    loss.backward()
+                        # Compute Binary Cross Entropy loss (MIMIC uses BCE)
+                        # We target label 0 (healthy) to push predictions away from the positive class
+                        target = torch.zeros_like(output)
+                        loss = F.binary_cross_entropy(output, target)
+
+                        self.net.zero_grad()
+                        loss.backward()
                     self.net.eval()
 
                     with torch.no_grad():
@@ -377,24 +448,25 @@ class DL_models():
                     chart_orig = chart.clone().detach().float().to(self.device)
                     chart_adv = chart_orig.clone()
 
-                    self.net.train()
-                    for step in range(num_steps):
-                        chart_adv = chart_adv.clone().detach().requires_grad_(True)
-                        output, logits = self.net(meds.to(self.device), chart_adv, out.to(self.device),
-                                                proc.to(self.device), lab.to(self.device),
-                                                stat.to(self.device), demo.to(self.device))
+                    self.net.eval()
+                    with torch.backends.cudnn.flags(enabled=False):
+                        for step in range(num_steps):
+                            chart_adv = chart_adv.clone().detach().requires_grad_(True)
+                            output, logits = self.net(meds.to(self.device), chart_adv, out.to(self.device),
+                                                    proc.to(self.device), lab.to(self.device),
+                                                    stat.to(self.device), demo.to(self.device))
 
-                        # Target label 0 (healthy), same direction as FGSM
-                        target = torch.zeros_like(output).to(self.device)
-                        loss = F.binary_cross_entropy(output, target)
+                            # Target label 0 (healthy), same direction as FGSM
+                            target = torch.zeros_like(output)
+                            loss = F.binary_cross_entropy(output, target)
 
-                        self.net.zero_grad()
-                        loss.backward()
+                            self.net.zero_grad()
+                            loss.backward()
 
-                        with torch.no_grad():
-                            chart_adv = chart_adv - alpha * chart_adv.grad.sign()
-                            chart_adv = torch.max(torch.min(chart_adv, chart_orig + eps), chart_orig - eps)
-                            chart_adv = torch.clamp(chart_adv, min=0.0)
+                            with torch.no_grad():
+                                chart_adv = chart_adv - alpha * chart_adv.grad.sign()
+                                chart_adv = torch.max(torch.min(chart_adv, chart_orig + eps), chart_orig - eps)
+                                chart_adv = torch.clamp(chart_adv, min=0.0)
                     self.net.eval()
 
                     allPatients_adversarial = [meds, chart_adv, out, proc, lab, stat, demo]
@@ -413,24 +485,25 @@ class DL_models():
                     delta = torch.zeros_like(chart_orig, requires_grad=True)
                     optimizer = optim.Adam([delta], lr=lr)
 
-                    self.net.train()
-                    for step in range(num_steps):
-                        chart_adv = torch.clamp(chart_orig + delta, min=0.0)
-                        output, logits = self.net(meds.to(self.device), chart_adv, out.to(self.device),
-                                                proc.to(self.device), lab.to(self.device),
-                                                stat.to(self.device), demo.to(self.device))
+                    self.net.eval()
+                    with torch.backends.cudnn.flags(enabled=False):
+                        for step in range(num_steps):
+                            chart_adv = torch.clamp(chart_orig + delta, min=0.0)
+                            output, logits = self.net(meds.to(self.device), chart_adv, out.to(self.device),
+                                                    proc.to(self.device), lab.to(self.device),
+                                                    stat.to(self.device), demo.to(self.device))
 
-                        # Target label 0 (healthy), same direction as FGSM
-                        target = torch.zeros_like(output).to(self.device)
-                        loss_attack = F.binary_cross_entropy(output, target)
-                        loss_perturb = torch.mean(delta ** 2)
+                            # Target label 0 (healthy), same direction as FGSM
+                            target = torch.zeros_like(output)
+                            loss_attack = F.binary_cross_entropy(output, target)
+                            loss_perturb = torch.mean(delta ** 2)
 
-                        # attack succeeds when BCE toward class 0 is small, so it's added (not subtracted)
-                        loss = loss_perturb + c * loss_attack
+                            # attack succeeds when BCE toward class 0 is small, so it's added (not subtracted)
+                            loss = loss_perturb + c * loss_attack
 
-                        optimizer.zero_grad()
-                        loss.backward()
-                        optimizer.step()
+                            optimizer.zero_grad()
+                            loss.backward()
+                            optimizer.step()
                     self.net.eval()
 
                     chart_adv = torch.clamp(chart_orig + delta, min=0.0)
@@ -457,15 +530,34 @@ class DL_models():
                     demo = allPatients_adversarial[6]
                     
                     output, logits = self.net(meds, chart, out, proc, lab, stat, demo)
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                batch_seconds = time.perf_counter() - attack_started
+                if attack_type == "URET":
+                    per_patient = batch_seconds / max(len(batch_patient_ids), 1)
+                    timing_patient_ids.extend(batch_patient_ids.tolist())
+                    timing_seconds.extend([per_patient] * len(batch_patient_ids))
             else:
                 # Regular non-adversarial pass
                 output, logits = self.net(meds, chart, out, proc, lab, stat, demo)
             # N's end
+            # Fixed-size model components require a padded final batch. Remove
+            # those repeated padding rows before exporting any empirical data.
+            benign_batch_output = benign_batch_output[:real_count]
+            output = output[:real_count]
+            logits = logits[:real_count]
+            y = y[:real_count]
+            allPatients_benign = tuple(value[:real_count] for value in allPatients_benign)
+            if adversary:
+                allPatients_adversarial = tuple(
+                    value[:real_count] for value in allPatients_adversarial
+                )
 #             self.model_interpret([meds,chart,out,proc,lab,stat,demo])
 #             # N's start
             if nbatch == 0:
                 target_output = y.numpy()
                 benign_data = allPatients_benign[1].detach().cpu().numpy()       # benign chart
+                benign_output = benign_batch_output.detach().cpu().numpy()
                 if adversary:
                     adversarial_output = output.detach().cpu().numpy()
                     adversarial_data = allPatients_adversarial[1].detach().cpu().numpy()
@@ -473,11 +565,18 @@ class DL_models():
                     benign_output = output.detach().cpu().numpy()
 
             else:
-                target_output = np.append(target_output, y.numpy())
-                benign_data = np.append(benign_data, allPatients_benign[1].detach().cpu().numpy())                     # benign chart
+                target_output = np.concatenate([target_output, y.numpy()], axis=0)
+                benign_data = np.concatenate([benign_data, allPatients_benign[1].detach().cpu().numpy()], axis=0)
+                benign_output = np.concatenate(
+                    [benign_output, benign_batch_output.detach().cpu().numpy()], axis=0
+                )
                 if adversary:
-                    adversarial_output = np.append(adversarial_output, output.detach().cpu().numpy())
-                    adversarial_data = np.append(adversarial_data, allPatients_adversarial[1].detach().cpu().numpy())      # adversarial chart
+                    adversarial_output = np.concatenate(
+                        [adversarial_output, output.detach().cpu().numpy()], axis=0
+                    )
+                    adversarial_data = np.concatenate(
+                        [adversarial_data, allPatients_adversarial[1].detach().cpu().numpy()], axis=0
+                    )
                 else:
                     benign_output = np.append(benign_output, output.detach().cpu().numpy())
 #             # N's end
@@ -497,7 +596,12 @@ class DL_models():
         #print(self.eth)
         self.loss(torch.tensor(self.prob),torch.tensor(self.truth),torch.tensor(self.logits),False,False)
         # N's start
-        return benign_data, adversarial_data, benign_output, adversarial_output, target_output
+        return (
+            benign_data, adversarial_data, benign_output, adversarial_output,
+            target_output, np.concatenate(patient_ids),
+            np.asarray(timing_patient_ids, dtype=str),
+            np.asarray(timing_seconds, dtype=np.float64),
+        )
         # N's end
     def model_interpret(self,meds,chart,out,proc,lab,stat,demo):
         meds=torch.tensor(meds).float()
@@ -740,4 +844,3 @@ class DL_models():
 
         with open('./data/output/'+'outputDict', 'wb') as fp:
             pickle.dump(output_df, fp)
-

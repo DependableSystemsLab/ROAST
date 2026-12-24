@@ -14,6 +14,18 @@ from pathlib import Path
 import yaml
 from tqdm import tqdm
 
+# The processed Ohio files were serialized by NumPy 2 (``numpy._core``), while
+# the workstation's CUDA-enabled PyTorch is built against NumPy 1.x.  Provide
+# read-only module aliases so those trusted local pickles can be loaded without
+# switching the runtime ABI used by PyTorch.
+if "numpy._core.numeric" not in sys.modules:
+	import numpy.core as _numpy_core
+	sys.modules.setdefault("numpy._core", _numpy_core)
+	for _module_name in ("numeric", "multiarray", "_multiarray_umath"):
+		_module = getattr(_numpy_core, _module_name, None)
+		if _module is not None:
+			sys.modules.setdefault(f"numpy._core.{_module_name}", _module)
+
 # N's start
 from URET.uret.utils.config import process_config_file
 
@@ -620,7 +632,9 @@ def save(model, optimiser, grad_step,mdir):
 
 def load(model, optimiser,mdir):
 	if os.path.exists(mdir+'/model_out.th'):
-		checkpoint = torch.load(mdir+'/'+'model_out.th')
+		checkpoint = torch.load(
+			mdir+'/'+'model_out.th', map_location=next(model.parameters()).device
+		)
 		model.load_state_dict(checkpoint['model_state_dict'])
 		optimiser.load_state_dict(checkpoint['optimizer_state_dict'])
 		grad_step = checkpoint['grad_step']
@@ -628,7 +642,9 @@ def load(model, optimiser,mdir):
 
 def loadnoopt(model, optimiser,mdir):
 	if os.path.exists(mdir+'/model_out.th'):
-		checkpoint = torch.load(mdir+'/'+'model_out.th')
+		checkpoint = torch.load(
+			mdir+'/'+'model_out.th', map_location=next(model.parameters()).device
+		)
 		model.load_state_dict(checkpoint['model_state_dict'])
 
 

@@ -43,6 +43,47 @@ under the configured output directory. A cached model is keyed by dataset,
 outer fold, strategy, detector, and (where applicable) One-Class SVM `nu`;
 baseline fits are reused across all four attacks.
 
+## Empirical submission run
+
+`pipeline_config.yml` enables the isolated empirical orchestrator. Running
+`./run_pipeline.sh` now creates compatible ignored environments, waits for an
+available GPU, exports/reuses real attack outputs, validates all 12 bundles, and
+then runs the command above without `--synthetic`. The raw generators and
+exporters are resumable; the legacy risk, clustering, defense-dataset, defense
+evaluation, and plotting stages remain disabled.
+
+For a detached run:
+
+```bash
+tmux new-session -d -s roast_tdsc_empirical \
+  "cd /home/mnawawy/Research/ROAST && ./run_pipeline.sh \
+   >> results/tdsc_revision/run_state/pipeline.log 2>&1"
+```
+
+Progress is recorded in `results/tdsc_revision/run_state/status.txt`. The MIMIC
+revision URET file contains exactly the 72 configured time positions present in
+the empirical tensors; the superseded legacy file contains indices beyond the
+actual input and is not used by this run.
+
+## Scoped real-data R1/R2 run
+
+`revision_experiments_scoped.yml` is a separately manifested confirmatory scope
+for obtaining R1 and R2 without running the lifecycle experiment or fitting on
+every available row. It uses all OhioT1DM patients, a deterministic
+mortality-stratified sample of 2,000 MIMIC patients, and 1,000 proportionally
+sepsis-stratified patients from each PhysioNet cohort. Five patient-disjoint
+folds and all four real attacks are retained. KNN, Deep SVDD, and LSTM-AE are
+trained on at most 20,000 patient-balanced examples per source; validation and
+test scoring use at most 5,000 paired examples each. The caps are applied only
+after splitting and never mix patients across roles.
+
+The detached paper run is `revision_experiments/run_scoped_confirmatory.sh`.
+It writes raw data, artifacts, results, manifests, and figures under distinct
+`tdsc_revision_scoped` / `Figures/scoped_confirmatory` paths. Its R2 acceptance
+count is 360 finite cells (3 datasets x 4 attacks x 3 detectors x 2 strategies
+x 5 folds). These scoped results must be described as a real-patient
+confirmatory cohort, not as the full-cohort five-detector experiment.
+
 The discrimination experiment follows the requested comparison exactly:
 ROAST adds an equal-size deterministic URET OE sample from less-vulnerable
 training patients to all benign training rows. The lifecycle timing experiment

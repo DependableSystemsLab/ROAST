@@ -59,9 +59,16 @@ class DatasetBundle:
             raise ValueError("detector feature names do not match detector columns")
         if len(self.timing_patient_ids) != len(self.attack_seconds):
             raise ValueError("patient timing identifiers and attack timings must align")
-        if set(self.timing_patient_ids.astype(str)) != set(self.patients):
-            raise ValueError("attack timing must be present for every patient exactly once")
-        if len(np.unique(self.timing_patient_ids.astype(str))) != len(self.timing_patient_ids):
+        timing_ids = self.timing_patient_ids.astype(str)
+        # Only URET contributes to the lifecycle-overhead experiment. Requiring
+        # timings for the three held-out attacks would force irrelevant extra
+        # instrumentation and substantially inflate the raw-data run. Their
+        # bundles therefore carry empty timing arrays; URET remains strict.
+        if self.attack == "URET" and set(timing_ids) != set(self.patients):
+            raise ValueError("URET attack timing must be present for every patient exactly once")
+        if self.attack != "URET" and len(timing_ids) not in (0, len(self.patients)):
+            raise ValueError("non-URET attack timing must be empty or complete")
+        if len(np.unique(timing_ids)) != len(timing_ids):
             raise ValueError("attack timing patient identifiers must be unique")
         timings = np.asarray(self.attack_seconds, dtype=float)
         if not np.isfinite(timings).all() or np.any(timings < 0):

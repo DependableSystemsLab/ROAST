@@ -27,6 +27,18 @@ if ! command -v yq &>/dev/null; then
     echo "'yq' installed successfully."
 fi
 
+# The submission pipeline is isolated from the legacy row-level evaluation.
+# Set ROAST_LEGACY_PIPELINE=1 only when intentionally reproducing old outputs.
+if [ "${ROAST_LEGACY_PIPELINE:-0}" != "1" ] && python3.10 - "$CONFIG_FILE" <<'PY'
+import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as handle:
+    enabled = bool((yaml.safe_load(handle) or {}).get("revision_empirical", {}).get("enabled"))
+raise SystemExit(0 if enabled else 1)
+PY
+then
+    exec bash "$SCRIPT_DIR/revision_experiments/run_empirical_pipeline.sh"
+fi
+
 # ---------------------------
 # Load flags from YAML config
 # ---------------------------

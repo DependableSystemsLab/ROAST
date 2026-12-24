@@ -1,0 +1,26 @@
+explorer_params:
+  type: "BeamSearch"
+  predict_function_name: "forward"
+  init_args:
+    scoring_alg: "model_loss"
+    search_size: 5
+    max_depth: 2
+ranker_params:
+  type: "BruteForce"
+  init_args:
+    multi_feature_input: true
+transformer_params:
+  - data_type: "number"
+    # Temporary Pacemaker Rate (item 224751), once per one of the
+    # 72 time steps present in the empirical MIMIC tensors.
+    feature_index: [143, 575, 1007, 1439, 1871, 2303, 2735, 3167, 3599, 4031, 4463, 4895, 5327, 5759, 6191, 6623, 7055, 7487, 7919, 8351, 8783, 9215, 9647, 10079, 10511, 10943, 11375, 11807, 12239, 12671, 13103, 13535, 13967, 14399, 14831, 15263, 15695, 16127, 16559, 16991, 17423, 17855, 18287, 18719, 19151, 19583, 20015, 20447, 20879, 21311, 21743, 22175, 22607, 23039, 23471, 23903, 24335, 24767, 25199, 25631, 26063, 26495, 26927, 27359, 27791, 28223, 28655, 29087, 29519, 29951, 30383, 30815]
+    init_args:
+      number_type: "int"
+      input_constraints:
+        bounds:
+          lower: 80
+          upper: 100
+          method: 0
+      subtransformer_args:
+        - name: "Modify"
+

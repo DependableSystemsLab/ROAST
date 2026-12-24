@@ -27,6 +27,7 @@ from revision_experiments.data import (
 )
 from revision_experiments.detectors import make_detector, patient_windows
 from revision_experiments.runner import run_discrimination
+from revision_experiments.runner import _patient_balanced_indices
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +65,18 @@ transformer_params:
             path.write_text(contents, encoding="utf-8")
             parsed = parse_uret_bounds(path, feature_stride=4)
         self.assertEqual(parsed, (AttackBound(1, 2.0, 8.0),))
+
+    def test_mimic_revision_uret_indices_match_empirical_tensor(self):
+        import yaml
+
+        path = ROOT / "MIMIC" / "URET" / "brute_revision.yml"
+        with open(path, encoding="utf-8") as handle:
+            config = yaml.safe_load(handle)
+        indices = config["transformer_params"][0]["feature_index"]
+        self.assertEqual(len(indices), 72)
+        self.assertEqual(indices, [143 + 432 * step for step in range(72)])
+        self.assertLess(max(indices), 72 * 432)
+        self.assertEqual(parse_uret_bounds(path, 432), (AttackBound(143, 80.0, 100.0),))
 
 
 class SplitAndMetricTests(unittest.TestCase):
@@ -117,6 +130,22 @@ class SplitAndMetricTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(first.less_vulnerable, frozenset({"low-a", "low-b", "low-c"}))
         self.assertEqual(first.more_vulnerable, frozenset({"high-a", "high-b", "high-c"}))
+
+    def test_patient_balanced_cap_is_deterministic_and_not_row_dominated(self):
+        owners = np.asarray(["long"] * 100 + ["short-a"] * 2 + ["short-b"] * 2)
+        first = _patient_balanced_indices(owners, 9, 17)
+        second = _patient_balanced_indices(owners, 9, 17)
+        np.testing.assert_array_equal(first, second)
+        selected = owners[first]
+        self.assertEqual(len(selected), 9)
+        self.assertIn("short-a", selected)
+        self.assertIn("short-b", selected)
+
+    def test_scoped_real_configuration_is_explicit(self):
+        config = load_config(ROOT / "revision_experiments_scoped.yml")
+        self.assertEqual(config["scope"], "scoped_real_confirmatory")
+        self.assertEqual(config["detectors"], ["KNN", "DeepSVDD", "LSTMAE"])
+        self.assertEqual(config["sampling"]["max_evaluation_pairs"], 5000)
 
 
 class DetectorAndLifecycleTests(unittest.TestCase):

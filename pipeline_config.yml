@@ -1,23 +1,23 @@
 # OhioT1DM Pipeline
 ohiot1dm_preprocess: false
-ohiot1dm_model: false
+ohiot1dm_model: true
 ohiot1dm_dataset: "all"  # Options: 2018, 2020, all
-ohiot1dm_attack_type: "all"  # Options: URET, FGSM, PGD, CW, all (all = every attack as risk)
+ohiot1dm_attack_type: "URET"  # URET profiles risk; eval=all adds FGSM, PGD, and CW raw attacks
 ohiot1dm_eval_attack_type: "all"  # Options: same, URET, FGSM, PGD, CW, all (all = every off-diagonal eval)
 ohiot1dm_risk_profile: false
 ohiot1dm_cluster: false
 ohiot1dm_cluster_method: "hierarchical"  # Options: hierarchical, kmeans
-ohiot1dm_generate_defense_datasets: true
-ohiot1dm_evaluate_defense: true
+ohiot1dm_generate_defense_datasets: false
+ohiot1dm_evaluate_defense: false
 ohiot1dm_defense_type: "all"  # Options: knn, oneclasssvm, deepsvdd, lstmae, madgan, all
-ohiot1dm_plot_defense_results: true
+ohiot1dm_plot_defense_results: false
 
 # MIMIC Pipeline
 mimic_preprocess: false
 mimic_model_train: false
-mimic_model_test: false
+mimic_model_test: true
 mimic_attack_type: "URET"  # Options: URET, FGSM, PGD, CW, all (all = every attack as risk)
-mimic_eval_attack_type: "same"  # Options: same, URET, FGSM, PGD, CW, all (all = every off-diagonal eval)
+mimic_eval_attack_type: "all"  # Generate all held-out attacks while profiling only with URET
 mimic_risk_profile: false
 mimic_cluster: false
 mimic_cluster_method: "hierarchical"  # Options: hierarchical, kmeans
@@ -27,10 +27,10 @@ mimic_defense_type: "all"  # Options: knn, oneclasssvm, deepsvdd, lstmae, madgan
 mimic_plot_defense_results: false
 
 # PhysioNetCinC Pipeline
-physionetcinc_model: false
+physionetcinc_model: true
 physionetcinc_dataset: "all"  # Options: A, B, all
 physionetcinc_attack_type: "URET"  # Options: URET, FGSM, PGD, CW, all (all = every attack as risk)
-physionetcinc_eval_attack_type: "same"  # Options: same, URET, FGSM, PGD, CW, all (all = every off-diagonal eval)
+physionetcinc_eval_attack_type: "all"  # Generate all held-out attacks while profiling only with URET
 physionetcinc_risk_profile: false
 physionetcinc_cluster: false
 physionetcinc_cluster_method: "hierarchical"  # Options: hierarchical, kmeans
@@ -40,7 +40,20 @@ physionetcinc_defense_type: "all"  # Options: knn, oneclasssvm, deepsvdd, lstmae
 physionetcinc_plot_defense_results: false
 
 # Cross-attack comparison figures (cross-dataset: attack-type comparison, cross-attack heatmaps, box plots)
-cross_attack_plots: true
+cross_attack_plots: false
 
 # Per-cluster reporting (cross-dataset: less- vs more-vulnerable test-patient breakdown; CSV + grouped bars)
-per_cluster_report: true
+per_cluster_report: false
+
+# Leakage-free TDSC revision pipeline. The empirical orchestrator reads these
+# values and never invokes the legacy row-level defense builders above.
+revision_empirical:
+  enabled: true
+  attacks: [URET, FGSM, PGD, CW]
+  datasets: [OhioT1DM, MIMIC, PhysioNetCinC]
+  output_dir: results/tdsc_revision
+  figure_dir: ../papers/ROAST_Paper/Figures
+  reuse_complete_raw: true
+  wait_for_gpu: true
+  max_gpu_utilization_percent: 20
+  gpu_poll_seconds: 30

@@ -157,7 +157,10 @@ def run_risk_validity(config, bundles, *, resume=False, synthetic=False):
     if resume and aggregate_path.exists() and (result_dir / "patients.csv").exists():
         aggregate_frame = pd.read_csv(aggregate_path)
         plot_risk_validity(
-            aggregate_frame, _figure_path(config, "risk-validity"), synthetic=synthetic
+            aggregate_frame,
+            _figure_path(config, "risk-validity"),
+            synthetic=synthetic,
+            note=config.get("figure_note"),
         )
         return aggregate_frame
     patient_rows = []
@@ -270,7 +273,12 @@ def run_risk_validity(config, bundles, *, resume=False, synthetic=False):
     aggregate_frame.assign(source_row=lambda value: np.arange(len(value))).to_csv(
         result_dir / "figure_trace.csv", index=False
     )
-    plot_risk_validity(aggregate_frame, _figure_path(config, "risk-validity"), synthetic=synthetic)
+    plot_risk_validity(
+        aggregate_frame,
+        _figure_path(config, "risk-validity"),
+        synthetic=synthetic,
+        note=config.get("figure_note"),
+    )
     return aggregate_frame
 
 
@@ -304,16 +312,29 @@ def _training_rows(bundle, patients, *, strategy, less_vulnerable, seed):
     )
 
 
-def _evaluation_rows(bundle, patients, *, sequence_length=None, left_pad=False):
+def _evaluation_rows(
+    bundle,
+    patients,
+    *,
+    sequence_length=None,
+    left_pad=False,
+    max_pairs=None,
+    seed=0,
+):
     rows = bundle.rows_for(patients)
     benign = bundle.detector_benign[rows]
     adversarial = bundle.detector_adversarial[rows]
     ids = bundle.patient_ids[rows].astype(str)
     changed = _changed_rows(bundle, rows)
     if sequence_length is None:
-        values = np.concatenate([benign[changed], adversarial[changed]], axis=0)
-        labels = np.concatenate([np.zeros(changed.sum(), dtype=int), np.ones(changed.sum(), dtype=int)])
-        owners = np.concatenate([ids[changed], ids[changed]])
+        changed_indices = np.flatnonzero(changed)
+        selected = _patient_balanced_indices(ids[changed], max_pairs, seed)
+        changed_indices = changed_indices[selected]
+        values = np.concatenate([benign[changed_indices], adversarial[changed_indices]], axis=0)
+        labels = np.concatenate(
+            [np.zeros(len(changed_indices), dtype=int), np.ones(len(changed_indices), dtype=int)]
+        )
+        owners = np.concatenate([ids[changed_indices], ids[changed_indices]])
         return values, labels, owners
     benign_windows, owners = patient_windows(
         benign, ids, sequence_length, left_pad=left_pad
@@ -326,23 +347,69 @@ def _evaluation_rows(bundle, patients, *, sequence_length=None, left_pad=False):
     changed_windows = np.any(~np.isclose(benign_windows, adversarial_windows, rtol=0, atol=1e-12), axis=(1, 2))
     if not changed_windows.any():
         raise ValueError("no changed adversarial windows remain after sequence construction")
-    values = np.concatenate([benign_windows[changed_windows], adversarial_windows[changed_windows]], axis=0)
-    labels = np.concatenate(
-        [np.zeros(changed_windows.sum(), dtype=int), np.ones(changed_windows.sum(), dtype=int)]
+    changed_indices = np.flatnonzero(changed_windows)
+    selected = _patient_balanced_indices(owners[changed_windows], max_pairs, seed)
+    changed_indices = changed_indices[selected]
+    values = np.concatenate(
+        [benign_windows[changed_indices], adversarial_windows[changed_indices]], axis=0
     )
-    return values, labels, np.concatenate([owners[changed_windows], owners[changed_windows]])
+    labels = np.concatenate(
+        [np.zeros(len(changed_indices), dtype=int), np.ones(len(changed_indices), dtype=int)]
+    )
+    return values, labels, np.concatenate([owners[changed_indices], owners[changed_indices]])
 
 
-def _detector_training(values, ids, detector, config):
+def _patient_balanced_indices(owners, limit, seed):
+    """Select at most ``limit`` examples without allowing long stays to dominate."""
+
+    owners = np.asarray(owners).astype(str)
+    if limit is None or len(owners) <= int(limit):
+        return np.arange(len(owners), dtype=int)
+    rng = np.random.default_rng(seed)
+    patients = np.asarray(list(dict.fromkeys(owners.tolist())))
+    rng.shuffle(patients)
+    queues = {}
+    for patient in patients:
+        indices = np.flatnonzero(owners == patient)
+        rng.shuffle(indices)
+        queues[patient] = indices.tolist()
+    selected = []
+    while len(selected) < int(limit):
+        added = False
+        for patient in patients:
+            if queues[patient]:
+                selected.append(queues[patient].pop())
+                added = True
+                if len(selected) == int(limit):
+                    break
+        if not added:
+            break
+    return np.asarray(selected, dtype=int)
+
+
+def _detector_training(values, ids, detector, config, *, strategy="all_benign", seed=0):
     length = config.get("sequence_lengths", {}).get(detector)
     if length is None:
-        return values
-    windows, _ = patient_windows(
-        values, ids, int(length), left_pad=detector == "LSTMAE"
-    )
-    if len(windows) == 0:
+        training = np.asarray(values)
+        owners = np.asarray(ids).astype(str)
+    else:
+        training, owners = patient_windows(
+            values, ids, int(length), left_pad=detector == "LSTMAE"
+        )
+    if len(training) == 0:
         raise ValueError(f"{detector} has no patient-contained training windows")
-    return windows
+    limit = config.get("sampling", {}).get("max_training_examples_per_source")
+    if limit is None:
+        return training
+    if strategy == "roast":
+        is_oe = np.char.endswith(owners, "::oe")
+        benign = _patient_balanced_indices(owners[~is_oe], limit, seed)
+        oe = _patient_balanced_indices(owners[is_oe], limit, seed + 1)
+        benign_rows = np.flatnonzero(~is_oe)[benign]
+        oe_rows = np.flatnonzero(is_oe)[oe]
+        return training[np.concatenate([benign_rows, oe_rows])]
+    selected = _patient_balanced_indices(owners, limit, seed)
+    return training[selected]
 
 
 def _fit_cached_detector(cache_path, detector, training, config, seed, *, nu=None, resume=False):
@@ -519,8 +586,15 @@ def run_discrimination(config, bundles, *, resume=False, synthetic=False):
                     seed=int(config["seed"]) + dataset_index * 1000 + fold * 10 + strategy_index,
                 )
                 for detector_index, detector in enumerate(config["detectors"]):
-                    training = _detector_training(training_values, training_ids, detector, config)
                     base_seed = int(config["seed"]) + dataset_index * 10000 + fold * 100 + detector_index
+                    training = _detector_training(
+                        training_values,
+                        training_ids,
+                        detector,
+                        config,
+                        strategy=strategy,
+                        seed=base_seed,
+                    )
                     shared_model = None
                     shared_fit_seconds = 0.0
                     shared_cached = False
@@ -540,12 +614,16 @@ def run_discrimination(config, bundles, *, resume=False, synthetic=False):
                             inner_validation,
                             sequence_length=config.get("sequence_lengths", {}).get(detector),
                             left_pad=detector == "LSTMAE",
+                            max_pairs=config.get("sampling", {}).get("max_evaluation_pairs"),
+                            seed=base_seed + config["attacks"].index(attack) * 10 + 1,
                         )
                         testing, test_labels, test_owners = _evaluation_rows(
                             attack_bundle,
                             outer_test,
                             sequence_length=config.get("sequence_lengths", {}).get(detector),
                             left_pad=detector == "LSTMAE",
+                            max_pairs=config.get("sampling", {}).get("max_evaluation_pairs"),
+                            seed=base_seed + config["attacks"].index(attack) * 10 + 2,
                         )
                         if detector == "OneClassSVM":
                             nu, model, fit_seconds, cached = _select_ocsvm_nu(
@@ -619,6 +697,9 @@ def run_discrimination(config, bundles, *, resume=False, synthetic=False):
                                 "selected_nu": nu,
                                 "fit_seconds": fit_seconds,
                                 "fit_loaded_from_cache": cached,
+                                "n_training_examples": len(training),
+                                "n_validation_benign": int(np.sum(validation_labels == 0)),
+                                "n_validation_adversarial": int(np.sum(validation_labels == 1)),
                                 "n_test_benign": int(np.sum(test_labels == 0)),
                                 "n_test_adversarial": int(np.sum(test_labels == 1)),
                             }
@@ -696,6 +777,7 @@ def run_discrimination(config, bundles, *, resume=False, synthetic=False):
         seed=int(config["seed"]),
         synthetic=synthetic,
         summaries=summaries,
+        note=config.get("figure_note"),
     )
     return metrics_frame
 

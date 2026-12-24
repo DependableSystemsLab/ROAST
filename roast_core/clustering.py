@@ -25,7 +25,13 @@ def _distance_matrix(profiles):
     try:
         from dtaidistance import dtw
 
-        matrix = np.asarray(dtw.distance_matrix_fast(profiles, compact=False), dtype=np.float64)
+        # Pruning in dtaidistance can return ``inf`` for valid unequal-length
+        # profiles when the provisional upper bound is too small.  ROAST needs
+        # the exact complete distance matrix, so explicitly disable pruning.
+        matrix = np.asarray(
+            dtw.distance_matrix_fast(profiles, compact=False, use_pruning=False),
+            dtype=np.float64,
+        )
     except ImportError:
         count = len(profiles)
         matrix = np.zeros((count, count), dtype=np.float64)
