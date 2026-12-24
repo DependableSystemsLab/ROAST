@@ -4,6 +4,7 @@ __pycache__/
 # Local Python environments and package metadata
 .venv*/
 venv*/
+.revision_envs/
 *.egg-info/
 
 # Local datasets

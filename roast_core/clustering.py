@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.cluster.hierarchy import cut_tree, linkage
 from scipy.spatial.distance import squareform
 
 
@@ -62,7 +62,10 @@ def cluster_risk_profiles(records):
     distance_matrix = _distance_matrix(profiles)
     condensed = squareform(distance_matrix, checks=True)
     linkage_matrix = linkage(condensed, method="complete")
-    assignments = fcluster(linkage_matrix, t=2, criterion="maxclust")
+    # ``fcluster(..., criterion="maxclust")`` may return fewer than the
+    # requested clusters when linkage heights tie. ``cut_tree`` requests the
+    # exact prespecified two-cluster cut and remains deterministic.
+    assignments = cut_tree(linkage_matrix, n_clusters=2).reshape(-1) + 1
     cluster_ids = sorted(np.unique(assignments))
     if len(cluster_ids) != 2:
         raise ValueError("risk profiles did not form two non-empty clusters")
